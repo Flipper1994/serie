@@ -15,9 +15,13 @@ async function main() {
   const upstream = http.createServer((req, res) => {
     abrufe.push({ host: req.headers['x-test-host'], cookie: req.headers.cookie, ua: req.headers['user-agent'], referer: req.headers.referer, range: req.headers.range });
     if (req.url === '/start') { res.writeHead(302, { Location: 'https://other.example/video.mp4' }); return res.end(); }
+    if (req.url === '/next.ts') {
+      res.writeHead(200,{'Content-Type':'video/mp2t'});
+      return res.end('Puffer');
+    }
     if (req.url === '/master.m3u8') {
       res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
-      return res.end('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key.bin"\n#EXTINF:5,\nsegment.ts\n');
+      return res.end('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key.bin"\n#EXTINF:60,\nsegment.ts\n#EXTINF:60,\nnext.ts\n#EXT-X-ENDLIST\n');
     }
     res.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Range': 'bytes 0-299/1000', 'Content-Length': '300' });
     res.end(Buffer.alloc(300));
@@ -60,12 +64,20 @@ https.request=(url,opts,cb)=>http.request(new URL(url.pathname+url.search,'http:
     const hls = await stream('https://playmogo.com/d/hls');
     const liste = await (await fetch(new URL(hls.medien, basis))).text();
     const urls = [...liste.matchAll(/URI="([^"]+)"|^(medien\?[^\r\n]+)/gm)].map((m) => new URL(m[1] || m[2], basis));
+    const next=urls.pop();
     assert.equal(urls.length, 2, 'HLS-Schlüssel und Segment werden umgeschrieben');
     for (const u of urls) {
       assert.equal(u.searchParams.get('sid'), new URL(hls.medien, basis).searchParams.get('sid'));
-      const r = await fetch(u); assert.equal(r.status, 206); await r.arrayBuffer();
+      const r = await fetch(u,{headers:{Range:'bytes=0-'}}); assert.equal(r.status, 206); await r.arrayBuffer();
       assert.equal(abrufe.at(-1).cookie, 'clearance=geheim');
     }
+    await pause(150);
+    const vorher=abrufe.length;
+    const hit=await fetch(next,{headers:{Range:'bytes=0-'}});
+    assert.equal(hit.status,206);
+    assert.equal(hit.headers.get('content-range'),'bytes 0-5/6');
+    assert.equal(await hit.text(),'Puffer');
+    assert.equal(abrufe.length,vorher,'Segment aus dem Puffer');
     const alt = await stream('https://voe.sx/e/test');
     assert.equal(new URL(alt.medien, basis).searchParams.has('sid'), false, 'Andere Hoster behalten das alte Signaturformat');
     const r = await fetch(new URL(alt.medien, basis)); assert.equal(r.status, 206); await r.arrayBuffer();

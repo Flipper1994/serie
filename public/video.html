@@ -660,7 +660,7 @@
   function fernZeigen() {
     const an = castDa && fernSpieler.isConnected;
     $('fern').hidden = !an;
-    $('aufTv').querySelector('span').textContent = an ? 'Dieses Video auf den Fernseher' : 'Auf Fernseher streamen';
+    $('aufTv').querySelector('span').textContent = an ? 'Dieses Video auf den Fernseher' : (/Android/i.test(navigator.userAgent) ? 'Google Cast · Fernseher wählen' : 'Auf Fernseher streamen');
     if (!an) return;
     const geraet = castKontext().getCurrentSession()?.getCastDevice()?.friendlyName || 'Fernseher';
     const laeuft = fernSpieler.isMediaLoaded;
@@ -687,9 +687,29 @@
   $('fernLeiste').addEventListener('change', () => { zieht = false; fernSpringen(Number($('fernLeiste').value)); });
   $('fernEnde').addEventListener('click', () => castKontext().endCurrentSession(true));
 
+  // Manche Cast-Empfänger erwarten sonst MPEG-TS, obwohl die Playlist fMP4 enthält.
+  async function castFormat(adresse) {
+    const signal=AbortSignal.timeout(6000);
+    for (let i=0;i<2;i++) {
+      const r=await fetch(adresse,{signal});
+      if (!r.ok) return false;
+      const text=await r.text();
+      if (/^#EXT-X-MAP:/m.test(text)) return true;
+      const variante=text.split(/\r?\n/).find(z=>z.startsWith('medien?'));
+      if (!variante || !text.includes('#EXT-X-STREAM-INF')) return false;
+      adresse=new URL(variante,adresse).href;
+    }
+    return false;
+  }
   async function aufFernseherLaden(abSekunde) {
     const cm = window.chrome.cast.media;
     const info = new cm.MediaInfo(aktuell.adresse, aktuell.art === 'hls' ? 'application/x-mpegURL' : 'video/mp4');
+    const quelle=aktuell;
+    if (quelle.art==='hls' && await castFormat(quelle.adresse).catch(()=>false)) {
+      info.hlsSegmentFormat=cm.HlsSegmentFormat?.FMP4 || 'fmp4';
+      info.hlsVideoSegmentFormat=cm.HlsVideoSegmentFormat?.FMP4 || 'fmp4';
+    }
+    if (quelle!==aktuell) return;
     info.streamType = cm.StreamType.BUFFERED;
     info.metadata = new cm.GenericMediaMetadata();
     info.metadata.title = aktuell.titel;

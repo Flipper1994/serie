@@ -528,11 +528,13 @@ async function medienAusliefern(req, res, url) {
     kopf.Referer = referer;
     try { kopf.Origin = new URL(referer).origin; } catch { /* ohne Origin */ }
   }
-  if (req.method==='GET' && !req.headers.range) {
+  const vollerBereich = req.headers.range === 'bytes=0-';
+  if (req.method==='GET' && (!req.headers.range || vollerBereich)) {
     const hit = puffer.segment(url.searchParams.get('s'),ziel =>
       quelleHolen(new URL(ziel),'GET',kopf,AbortSignal.timeout(20000),5,sitzung));
     if (hit) {
-      res.writeHead(200,{...MEDIEN_CORS,'Cache-Control':'no-store','Content-Type':hit.typ||'application/octet-stream',
+      const range = vollerBereich ? {'Content-Range':'bytes 0-'+(hit.body.length-1)+'/'+hit.body.length} : {};
+      res.writeHead(vollerBereich?206:200,{...MEDIEN_CORS,...range,'Accept-Ranges':'bytes','Cache-Control':'no-store','Content-Type':hit.typ||'application/octet-stream',
         'Content-Length':hit.body.length,'X-Content-Type-Options':'nosniff'});
       return res.end(hit.body);
     }
@@ -829,7 +831,7 @@ const server = http.createServer(async (req, res) => {
     return medienAusliefern(req, res, url).catch(() => res.destroy());
   }
   const schreibend = req.method === 'POST' && ['/gesehen','/vorbereiten'].includes(url.pathname);
-  if (req.method !== 'GET' && !schreibend) return antworten(res, 405, { ok: false, fehler: 'Nur GET ist erlaubt (POST nur auf /gesehen)' });
+  if (req.method !== 'GET' && !schreibend) return antworten(res, 405, { ok: false, fehler: 'Nur GET ist erlaubt (POST auf /gesehen und /vorbereiten)' });
   if (url.pathname === '/health') return antworten(res, 200, { ok: true });
   if (url.pathname === '/flipperflix.css') {
     return fs.readFile(path.join(__dirname, '..', 'public', 'flipperflix.css'), (fehler, inhalt) => {

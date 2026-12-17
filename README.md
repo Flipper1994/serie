@@ -47,7 +47,27 @@ Sprachen, Beschreibung, Infos) ohne Anbieter-Links.
 
 `staffel` ist optional (Standard 1), `folge` ebenfalls. `GET /health` antwortet
 ohne Token. Es läuft immer nur ein Browser gleichzeitig; Ergebnisse bleiben
-60 Minuten im Speicher.
+in SQLite unter `daten/serie.sqlite` erhalten. Der Dienst braucht Python 3 mit sqlite3.
+Nach 24 Stunden werden Katalogdaten im Hintergrund erneuert. Einträge bleiben
+bei vorübergehenden Fehlern bis zu sieben Tage verfügbar.
+
+„Alles vorbereiten“ stellt pro Folge einen Auftrag in die Warteschlange.
+Der Worker prüft die Anbieter in Reihenfolge und stoppt beim ersten Erfolg.
+Ein erneuter Klick überspringt gültige Ergebnisse. Die Anbieterfreigabe gilt
+bis zu sechs Stunden, die direkte Quelle standardmäßig 30 Minuten. Sitzungsdaten
+bleiben im RAM. Unterbrochene Aufträge lassen sich manuell erneut starten.
+`GET /vorbereiten?serie=…&staffel=1` liefert den Stand, POST startet die Arbeit.
+
+`GET /diagnose` liefert mit Token die gezählten Captcha-Aufträge, gemeldete
+Kosten erfolgreicher Freigaben und Laufzeitwerte des Puffers. Die letzte
+Übertragungsrate ist in Mbit/s angegeben. Abbrüche können auch durch Springen
+oder Schließen des Players entstehen. HLS mit einzelnen VOD-Segmenten lädt
+bis zu 600 Sekunden voraus. MP4 puffert bis zu 192 MiB pro großer Anfrage.
+Das gemeinsame Budget beträgt 512 MiB. Es entstehen keine Videodateien.
+
+Optional akzeptiert der Dienst einen zweiten Zugang über `ZWEIT_TOKEN_HASH`
+(SHA-256 in Hex, nur in der geschützten Serverumgebung). Für öffentlich
+erreichbare Installationen lange zufällige Tokens verwenden.
 
 ### Oberfläche und Gesehen-Register
 
