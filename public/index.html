@@ -1252,15 +1252,16 @@
           if (!block.isConnected) return;
           const fertig=liste.filter(x=>x.phase==='bereit');
           const aktiv=liste.find(x=>x.phase==='aktiv'||x.phase==='wartet');
-          const fehler=liste.filter(x=>x.phase==='fehler').length;
+          const fehler=folgen.filter(f=>liste.some(x=>x.folge===f.nummer && x.phase==='fehler') &&
+            !liste.some(x=>x.folge===f.nummer && ['bereit','aktiv','wartet'].includes(x.phase))).length;
           const anzahl=new Set(fertig.map(x=>x.folge)).size;
-          start.disabled=!!aktiv || fertig.length===liste.length;
-          start.textContent=aktiv?'Vorbereitung läuft…':fertig.length && fertig.length===liste.length?'Alles bereit':'Alles vorbereiten';
-          info.textContent=anzahl+'/'+folgen.length+' Folgen · '+fertig.length+'/'+liste.length+' Links bereit'
+          start.disabled=!!aktiv || anzahl===folgen.length;
+          start.textContent=aktiv?'Vorbereitung läuft…':fertig.length && anzahl===folgen.length?'Alles bereit':'Alles vorbereiten';
+          info.textContent=anzahl+'/'+folgen.length+' Folgen bereit'
             +(aktiv?' · Folge '+aktiv.folge+' · '+aktiv.name:'')+(fehler?' · '+fehler+' fehlgeschlagen':'');
           balken.hidden=!aktiv;
-          balken.max=liste.length||1;
-          balken.value=fertig.length+fehler;
+          balken.max=folgen.length||1;
+          balken.value=anzahl+fehler;
           for (const a of folgenNode.querySelectorAll('[data-anbieter]')) {
             const x=liste.find(y=>y.folge==a.closest('[data-folge]').dataset.folge && y.name===a.dataset.anbieter);
             if (!x) continue;

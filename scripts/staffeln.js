@@ -45,9 +45,12 @@ function worker(db, holen, erlaubt) {
     if (aktiv) return;
     aktiv = true;
     try {
-      for (const [link,job] of db.jobs) {
+      for (const [erster,job] of db.jobs) {
         if (job.phase !== 'wartet') continue;
-        db.set('jobs',link,{phase:'aktiv'});
+        const kandidaten=[erster,...(job.rest||[])];
+        while (kandidaten.length) {
+          const link=kandidaten.shift();
+          db.set('jobs',link,{phase:'aktiv'});
         try {
           let r;
           do {
@@ -56,21 +59,34 @@ function worker(db, holen, erlaubt) {
           } while (r.status === 202);
           if (r.status !== 200) throw Error();
           db.set('jobs',link,{phase:'bereit',bis:r.inhalt.bis});
+          break;
         } catch { db.set('jobs',link,{phase:'fehler'}); }
+        }
       }
     } finally { aktiv = false; }
   }
   // Unterbrochene kostenpflichtige Aufträge nur auf ausdrücklichen Klick erneut starten.
   for (const [link,j] of db.jobs) if (j.phase === 'aktiv') db.set('jobs',link,{phase:'fehler'});
   function status(d,start) {
-    const liste = links(d).map(({folge,name,link}) => {
+    const alle=links(d);
+    if (start) {
+      for (const f of d.staffel.folgen) {
+        const kandidaten=alle.filter(x=>x.folge===f.nummer).map(x=>x.link);
+        const jobs=kandidaten.map(k=>db.jobs.get(k));
+        if (!kandidaten.length || jobs.some(j=>['aktiv','wartet'].includes(j?.phase) ||
+           (j?.phase==='bereit' && j.bis>Date.now()))) continue;
+        // Zuerst eine früher funktionierende Quelle auffrischen.
+        const alt=kandidaten.findIndex(k=>db.jobs.get(k)?.phase==='bereit');
+        if (alt>0) kandidaten.unshift(...kandidaten.splice(alt,1));
+        const [link,...rest]=kandidaten;
+        db.set('jobs',link,{phase:'wartet',rest});
+      }
+    }
+    const liste = alle.map(({folge,name,link}) => {
       const job = db.jobs.get(link);
       let phase = job?.phase || 'offen';
       if (phase === 'bereit' && !(job.bis > Date.now())) phase = 'abgelaufen';
-      if (start && ['offen','fehler','abgelaufen'].includes(phase)) {
-        phase = 'wartet';
-        db.set('jobs',link,{phase});
-      }
+
       return {folge,name,phase};
     });
     if (start) arbeiten();

@@ -16,13 +16,15 @@ async function main(){
     assert.equal(++aktiv,1);
     await pause(20);
     aktiv--;
+    if (link==='a2') return {status:502};
     return {status:200,inhalt:{bis:Date.now()+60000}};
   },()=>true);
   w.status(d,true);
   w.status(d,true);
   await pause(200);
-  assert.deepEqual(abfolge,['a1','a2','b1','b2']);
-  assert.ok(w.status(d,true).every(x=>x.phase==='bereit'));
+  assert.deepEqual(abfolge,['a1','a2','b2']);
+  assert.equal(w.status(d,true).filter(x=>x.phase==='bereit').length,2);
+  assert.equal(abfolge.length,3);
   for(let i=0;i<30 && speicher(dir).jobs.get('b2')?.phase!=='bereit';i++) await pause(100);
   const neu=speicher(dir);
   assert.equal(neu.jobs.get('b2').phase,'bereit');
