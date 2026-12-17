@@ -55,6 +55,7 @@ async function browserSuchen(link) {
     const dateien = [];  // durchgehende Videodateien mit Größe
     context.on('response', (antwort) => {
       const url = antwort.url();
+      if (require('./puffer').werbung(url)) return;
       if (!/^https?:/.test(url) || antwort.status() >= 400) return;
       const kopf = antwort.headers();
       const typ = kopf['content-type'] || '';
@@ -66,7 +67,7 @@ async function browserSuchen(link) {
       } else if (/^video\//i.test(typ) || /\.(mp4|webm|mkv)$/i.test(pfad)) {
         if (/mp2t/i.test(typ) || /\.ts$/i.test(pfad)) return;   // HLS-Teilstück, keine ganze Datei
         const gesamt = Number((kopf['content-range'] || '').split('/')[1]) || Number(kopf['content-length']) || 0;
-        dateien.push({ url, referer, groesse: gesamt });
+        if (!require('./puffer').werbung(url,gesamt)) dateien.push({ url, referer, groesse: gesamt });
       }
     });
 

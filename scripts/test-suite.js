@@ -4,6 +4,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 const tests = [
+  [process.execPath, 'test-staffeln.js'],
   [process.execPath, 'test-playmogo.js'],
   [process.execPath, 'test-solver-browser.js'],
   [process.execPath, 'test-video-proxy.js'],

@@ -10,7 +10,7 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 async function main() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'serie-proxy-test-'));
   const scripts = path.join(temp, 'scripts'); fs.mkdirSync(scripts);
-  for (const datei of ['server.js', 'playmogo.js', 'medien-sitzung.js']) fs.copyFileSync(path.join(__dirname, datei), path.join(scripts, datei));
+  for (const datei of ['server.js', 'playmogo.js', 'medien-sitzung.js', 'staffeln.js', 'speicher.py', 'puffer.js']) fs.copyFileSync(path.join(__dirname, datei), path.join(scripts, datei));
   const abrufe = [];
   const upstream = http.createServer((req, res) => {
     abrufe.push({ host: req.headers['x-test-host'], cookie: req.headers.cookie, ua: req.headers['user-agent'], referer: req.headers.referer, range: req.headers.range });

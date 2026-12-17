@@ -574,13 +574,14 @@
     medienLauf = lauf;
     prozessZeigen({ phase: 'medien', detail: 'Die ersten Videodaten werden geladen.' });
     $('spieler').hidden = false;
+    $('aufTv').disabled=false;
     $('titel').textContent = aktuell.titel;
     $('direkt').href = aktuell.direkt;
     hinweis('videoHinweis', '');
     hinweis('tvHinweis', '');
     if (hls) { hls.destroy(); hls = null; }
     if (aktuell.art === 'hls' && !video.canPlayType('application/vnd.apple.mpegurl') && window.Hls && Hls.isSupported()) {
-      hls = new Hls();
+      hls = new Hls({maxBufferLength:600,maxMaxBufferLength:600,maxBufferSize:96*1024*1024,backBufferLength:30});
       hls.loadSource(aktuell.adresse);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => { if (dieser === lauf) video.play().catch(() => {}); });
@@ -598,6 +599,15 @@
   }
 
   video.addEventListener('loadedmetadata', () => {
+    if (new URLSearchParams(location.search).has('folge') && video.duration>0 && video.duration<90) {
+      video.pause();
+      if (hls) { hls.destroy(); hls=null; }
+      video.removeAttribute('src');
+      video.load();
+      $('aufTv').disabled=true;
+      ladeFehler('Kurzer Clip blockiert. Bitte einen anderen Anbieter wählen.');
+      return;
+    }
     if (medienLauf === lauf) prozessZeigen({ phase: 'medien', detail: `Die Videoquelle ist geladen${Number.isFinite(video.duration) ? ` (${zeit(video.duration)})` : ''}. Die ersten Bilder werden vorbereitet.` });
   });
   video.addEventListener('canplay', () => {
@@ -642,6 +652,7 @@
     fernSteuerung = new cf.RemotePlayerController(fernSpieler);
     fernSteuerung.addEventListener(cf.RemotePlayerEventType.ANY_CHANGE, fernZeigen);
     castDa = true;
+    if (/Android/i.test(navigator.userAgent)) $('aufTv').title='Google Cast · TCL im selben WLAN auswählen';
     fernZeigen();
   };
 
@@ -702,11 +713,16 @@
       try {
         if (!castKontext().getCurrentSession()) await castKontext().requestSession();
       } catch {
-        return;   // Auswahl abgebrochen oder kein Gerät gewählt
+        hinweis('tvHinweis','Google Cast – Fernseher im selben WLAN auswählen. Für Bildschirmspiegelung unter Android in Google Home den Fernseher öffnen und Bildschirm streamen wählen.');
+        return;
       }
       return aufFernseherLaden(video.currentTime);
     }
     // Ohne Cast-SDK (z. B. Safari): die Fernwiedergabe des Browsers versuchen.
+    if (typeof video.webkitShowPlaybackTargetPicker === 'function') {
+      video.webkitShowPlaybackTargetPicker();
+      return;
+    }
     if (video.remote && typeof video.remote.prompt === 'function') {
       try { await video.remote.prompt(); return; } catch (fehler) {
         if (fehler && fehler.name === 'NotAllowedError') return;   // abgebrochen

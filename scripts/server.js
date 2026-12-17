@@ -28,7 +28,7 @@
 //           GET /medien?… braucht kein Token (die Signatur genügt), damit
 //           auch ein Chromecast das Video laden kann.
 // Umgebung: API_TOKEN (Pflicht), PORT (8080), HOST (127.0.0.1),
-//           CACHE_MINUTEN (60), DATEN_ORDNER (<Projekt>/daten),
+//           CACHE_MINUTEN (1440), DATEN_ORDNER (<Projekt>/daten),
 //           STREAM_CACHE_MINUTEN (30), STREAM_MAX_PARALLEL (3),
 //           STREAM_MAX_WARTEND (5), STREAM_TIMEOUT_MS (30000),
 //           YT_DLP_PATH (Pfad zum yt-dlp-Binary, default: „yt-dlp"),
@@ -39,7 +39,7 @@
 
 const http = require('http');
 const https = require('https');
-const { pipeline } = require('stream');
+
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -51,7 +51,7 @@ const medienSitzung = require('./medien-sitzung');
 const TOKEN = process.env.API_TOKEN || '';
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '127.0.0.1';
-const CACHE_MS = Number(process.env.CACHE_MINUTEN || 60) * 60 * 1000;
+const CACHE_MS = Number(process.env.CACHE_MINUTEN || 1440) * 60 * 1000;
 const LAUF_ZEITLIMIT_MS = 90000;
 const MAX_WARTEND = 5;
 const SKRIPT = path.join(__dirname, 'katalog.js');
@@ -137,7 +137,20 @@ function eingereiht(aufgabe) {
   return lauf;
 }
 
-const cache = new Map();
+const { speicher, worker } = require('./staffeln');
+const db = speicher(DATEN_ORDNER);
+const cache = db.katalog;
+const puffer = require('./puffer');
+const tag = 86400000;
+function zaehlen(name, wert=1) {
+  db.set('statistik',name,(db.statistik.get(name)||0)+wert);
+}
+setInterval(() => {
+  const alt = [...cache.values()].find(x => x.neu <= Date.now());
+  if (!alt) return;
+  alt.neu = Date.now()+3600000;
+  staffelHolen(alt.serie,alt.staffel,true).catch(() => console.warn('Katalog-Update fehlgeschlagen'));
+},60000).unref();
 const laufend = new Map();
 
 const AUSGABEN = ['original', 'kurz'];
@@ -170,9 +183,9 @@ function kuerzen(daten) {
 
 // Liefert { status, inhalt } für eine Serie und Staffel. Erfolge werden
 // zwischengespeichert; gleiche Anfragen zur selben Zeit teilen sich einen Lauf.
-function staffelHolen(serie, staffel) {
+function staffelHolen(serie, staffel, neu=false) {
   const schluessel = `${serie.toLowerCase()}|${staffel}`;
-  const treffer = cache.get(schluessel);
+  const treffer = neu ? null : cache.get(schluessel);
   if (treffer && treffer.bis > Date.now()) return Promise.resolve({ status: 200, inhalt: treffer.inhalt });
   if (laufend.has(schluessel)) return laufend.get(schluessel);
   if (wartend >= MAX_WARTEND) {
@@ -184,7 +197,7 @@ function staffelHolen(serie, staffel) {
     if (ergebnis.code === 2) ergebnis = await skriptLauf(serie, staffel);
     if (ergebnis.code === 0 && ergebnis.daten.ok) {
       const inhalt = ergebnis.daten;
-      cache.set(schluessel, { bis: Date.now() + CACHE_MS, inhalt });
+      db.set('katalog',schluessel,{ serie,staffel,neu:Date.now()+CACHE_MS,bis:Date.now()+7*tag,inhalt });
       return { status: 200, inhalt };
     }
     return { status: ergebnis.code === 1 ? 404 : 502, inhalt: ergebnis.daten };
@@ -198,7 +211,7 @@ function staffelHolen(serie, staffel) {
 // Eigener Cache (signierte URLs gelten meist 2-24 h) und eigene Queue
 // (mehrere Hoster parallel auflösen, aber begrenzt).
 
-const streamCache = new Map();      // key = url-hash → { bis, inhalt }
+const streamCache = db.streams;      // key = url-hash → { bis, inhalt }
 let streamLaufend = 0;               // aktuell laufende yt-dlp-Prozesse
 let streamWartend = 0;               // wartende Anfragen
 
@@ -241,6 +254,7 @@ function ytDlpLauf(videoUrl) {
         try { info = JSON.parse(stdout); } catch { /* unten behandelt */ }
         const url = info && typeof info.url === 'string' ? info.url : '';
         if (!/^https?:\/\//.test(url)) return fertig({ ok: false, fehler: 'Keine Video-URL gefunden' });
+        if ((info.duration && info.duration < 90) || puffer.werbung(url,info.filesize)) return fertig({ok:false,fehler:'Werbeclip erkannt'});
         const kopf = info.http_headers || {};
         const hls = /m3u8/.test(String(info.protocol || '')) || /\.m3u8(\?|$)/.test(url);
         fertig({
@@ -266,6 +280,7 @@ function browserLauf(videoUrl) {
         let d = null;
         try { d = JSON.parse(stdout); } catch { /* unten behandelt */ }
         if (!d) return fertig({ ok: false, fehler: 'keine lesbare Ausgabe' });
+        if (d.ok && puffer.werbung(d.url)) return fertig({ok:false,fehler:'Werbequelle erkannt'});
         if (!d.ok || !/^https?:\/\//.test(String(d.url))) return fertig({ ok: false, fehler: d.fehler || 'kein Video gefunden' });
         fertig({
           ok: true, mp4: d.url, titel: String(d.titel || '').slice(0, 200),
@@ -327,6 +342,10 @@ function anbieterLauf(link, status) {
 function anbieterStatus(job, daten) {
   const jetzt = Date.now();
   const alt = job.fortschritt;
+  if (daten.phase === 'captcha_api' && !job.gezaehlt) {
+    job.gezaehlt = true;
+    zaehlen('captchaAuftraege');
+  }
   const wechsel = !alt || alt.phase !== daten.phase || (daten.versuch && daten.versuch !== alt.versuch);
   job.fortschritt = {
     ...alt, ...daten, begonnen: job.begonnen, phaseSeit: wechsel ? jetzt : alt.phaseSeit,
@@ -338,8 +357,11 @@ function anbieterStatus(job, daten) {
 }
 
 function gespeicherterAnbieter(link) {
+  const alt = db.links.get(link);
+  if (alt?.bis > Date.now()) return {ok:true,url:alt.url,cached:true};
   try {
     const eintrag = JSON.parse(fs.readFileSync(path.join(DATEN_ORDNER, 'anbieter.json'), 'utf8'))[link];
+    if (eintrag?.bis > Date.now()/1000) db.set('links',link,{url:eintrag.url,bis:eintrag.bis*1000},eintrag.bis*1000);
     return eintrag && eintrag.bis > Date.now() / 1000 ? { ok: true, url: eintrag.url, cached: true } : null;
   } catch { return null; }
 }
@@ -375,9 +397,14 @@ function anbieterHolen(link) {
     }
     freigabe.then(async (hoster) => {
       if (!hoster.ok) return { status: 502, inhalt: hoster };
+      if (hoster.captchaDienst === '2captcha') zaehlen('kostenUSD',Number(hoster.kostenUSD)||0);
       const ziel = new URL(hoster.url);
       if (!/^https?:$/.test(ziel.protocol) || istLokal(ziel.hostname) || ziel.username || ziel.password || anbieterAdresse(ziel.href)) {
         return { status: 502, inhalt: { ok: false, fehler: 'Anbieter liefert keinen gültigen Video-Link' } };
+      }
+      if (!hoster.cached) {
+        const bis = Date.now()+21600000;
+        db.set('links',key,{url:hoster.url,bis},bis);
       }
       anbieterStatus(job, { phase: 'video', detail: 'Freigabe vorhanden. Die abspielbare Videoquelle wird ermittelt.' });
       return streamHolen(hoster.url);
@@ -385,7 +412,8 @@ function anbieterHolen(link) {
       .then((ergebnis) => {
         anbieterStatus(job, { phase: ergebnis.status === 200 ? 'quelle' : 'fehler', detail: ergebnis.status === 200 ? 'Videoquelle gefunden. Der Browser kann das Video jetzt laden.' : ergebnis.inhalt.fehler });
         job.ergebnis = ergebnis;
-        job.bis = Date.now() + (ergebnis.status === 200 ? STREAM_CACHE_MS : 30000);
+        job.bis = ergebnis.inhalt.bis || Date.now()+30000;
+        if (ergebnis.status !== 200) zaehlen('anbieterFehler');
       });
   }
   const fortschritt = { ...job.fortschritt, serverZeit: Date.now(), verlauf: job.verlauf.map((e) => ({ ...e })) };
@@ -402,7 +430,7 @@ function streamHolen(videoUrl) {
   const treffer = streamCache.get(schluessel);
   const antwort = (e, cached) => ({
     status: 200,
-    inhalt: { ok: true, mp4: e.mp4, cached, titel: e.titel, art: e.art, medien: medienPfad(e.mp4, e.referer, undefined, e.sitzung) },
+    inhalt: { ok: true, bis: streamCache.get(schluessel)?.bis, mp4: e.mp4, cached, titel: e.titel, art: e.art, medien: medienPfad(e.mp4, e.referer, undefined, e.sitzung) },
   });
   if (treffer && treffer.bis > Date.now()) return Promise.resolve(antwort(treffer.inhalt, true));
   return streamEingereiht(async () => {
@@ -415,7 +443,10 @@ function streamHolen(videoUrl) {
       else ergebnis.fehler = `${ergebnis.fehler} · Browser: ${ausBrowser.fehler}`;
     }
     if (ergebnis.ok) {
-      streamCache.set(schluessel, { bis: Date.now() + STREAM_CACHE_MS, inhalt: ergebnis });
+      const bis = Date.now()+STREAM_CACHE_MS;
+      const wert = {bis,inhalt:ergebnis};
+      if (ergebnis.sitzung) streamCache.set(schluessel,wert);
+      else db.set('streams',schluessel,wert,bis);
       return antwort(ergebnis, false);
     }
     return { status: 502, inhalt: { ok: false, fehler: ergebnis.fehler } };
@@ -497,6 +528,15 @@ async function medienAusliefern(req, res, url) {
     kopf.Referer = referer;
     try { kopf.Origin = new URL(referer).origin; } catch { /* ohne Origin */ }
   }
+  if (req.method==='GET' && !req.headers.range) {
+    const hit = puffer.segment(url.searchParams.get('s'),ziel =>
+      quelleHolen(new URL(ziel),'GET',kopf,AbortSignal.timeout(20000),5,sitzung));
+    if (hit) {
+      res.writeHead(200,{...MEDIEN_CORS,'Cache-Control':'no-store','Content-Type':hit.typ||'application/octet-stream',
+        'Content-Length':hit.body.length,'X-Content-Type-Options':'nosniff'});
+      return res.end(hit.body);
+    }
+  }
   if (req.headers.range) kopf.Range = req.headers.range;
   const abbruch = new AbortController();
   res.on('close', () => abbruch.abort());
@@ -548,7 +588,11 @@ async function medienAusliefern(req, res, url) {
       if (abbruch.signal.aborted) return;
       return text(502, `Quelle nicht lesbar: ${String(fehler.message).split('\n')[0]}`);
     }
-    const inhalt = Buffer.from(listeUmschreiben(Buffer.concat(teile).toString('utf8'), adresse, referer, ab, sid));
+    const listeText = Buffer.concat(teile).toString('utf8');
+    if (puffer.kurz(listeText)) return text(422,'Kurzer Werbeclip blockiert');
+    const umgeschrieben = listeUmschreiben(listeText, adresse, referer, ab, sid);
+    puffer.merken(umgeschrieben);
+    const inhalt = Buffer.from(umgeschrieben);
     res.writeHead(200, {
       'Content-Type': 'application/vnd.apple.mpegurl',
       'Content-Length': inhalt.length,
@@ -567,7 +611,7 @@ async function medienAusliefern(req, res, url) {
   res.writeHead(antwort.statusCode, ausgang);
   if (req.method === 'HEAD') { antwort.destroy(); return res.end(); }
   if (anfang) res.write(anfang);
-  pipeline(antwort, res, () => {});
+  puffer.weiter(antwort,res);
 }
 
 // ---------- Gesehen-Register ----------
@@ -720,10 +764,49 @@ function koerperLesen(req) {
   });
 }
 
-function tokenStimmt(kopfzeile) {
+async function pruefen(link) {
+  const r = await streamHolen(link);
+  if (r.status !== 200) return r;
+  const params = new URL(r.inhalt.medien,'http://localhost').searchParams;
+  const referer = params.get('r');
+  const kopf = {'User-Agent':MEDIEN_AGENT,Accept:'*/*','Accept-Encoding':'identity'};
+  if (referer) { kopf.Referer=referer; kopf.Origin=new URL(referer).origin; }
+  if (r.inhalt.art==='datei') kopf.Range='bytes=0-65535';
+  const {antwort} = await quelleHolen(new URL(params.get('u')),'GET',kopf,AbortSignal.timeout(20000),5,medienSitzung.lesen(params.get('sid')));
+  try {
+    if (![200,206].includes(antwort.statusCode) || /html|javascript|xml/i.test(antwort.headers['content-type'])) throw Error();
+    const groesse=Number((antwort.headers['content-range']||'').split('/')[1]||antwort.headers['content-length']);
+    if (r.inhalt.art==='datei' && puffer.werbung(params.get('u'),groesse)) throw Error();
+    let text='';
+    for await (const chunk of antwort) {
+      if (r.inhalt.art==='datei') return r;
+      text+=chunk.toString();
+      if (text.length>MEDIEN_MAX_LISTE) throw Error();
+    }
+    if (!text.startsWith('#EXTM3U') || puffer.kurz(text)) throw Error();
+    return r;
+  } finally { antwort.destroy(); }
+}
+const vorbereiten = worker(db,pruefen,anbieterAdresse);
+for (const [link,j] of db.jobs) {
+  if (j.phase !== 'bereit') continue;
+  const hoster = gespeicherterAnbieter(link);
+  if (!hoster || !streamCache.has(crypto.createHash('sha256').update(hoster.url).digest('hex'))) j.bis=0;
+}
+const fehlversuche = new Map();
+setInterval(() => fehlversuche.clear(),60000).unref();
+function tokenStimmt(kopfzeile,ip) {
   const erwartet = Buffer.from(`Bearer ${TOKEN}`);
   const erhalten = Buffer.from(String(kopfzeile || ''));
-  return erhalten.length === erwartet.length && crypto.timingSafeEqual(erhalten, erwartet);
+  if (erhalten.length === erwartet.length && crypto.timingSafeEqual(erhalten, erwartet)) return true;
+  if (!process.env.ZWEIT_TOKEN_HASH || !kopfzeile?.startsWith('Bearer ')) return false;
+  const n = fehlversuche.get(ip)||0;
+  if (n >= 10) return false;
+  const hash = Buffer.from(process.env.ZWEIT_TOKEN_HASH,'hex');
+  const ist = crypto.createHash('sha256').update(kopfzeile.slice(7)).digest();
+  if (hash.length === ist.length && crypto.timingSafeEqual(ist,hash)) return true;
+  fehlversuche.set(ip,n+1);
+  return false;
 }
 
 function antworten(res, status, inhalt) {
@@ -745,7 +828,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return antworten(res, 405, { ok: false, fehler: 'Nur GET ist erlaubt' });
     return medienAusliefern(req, res, url).catch(() => res.destroy());
   }
-  const schreibend = req.method === 'POST' && url.pathname === '/gesehen';
+  const schreibend = req.method === 'POST' && ['/gesehen','/vorbereiten'].includes(url.pathname);
   if (req.method !== 'GET' && !schreibend) return antworten(res, 405, { ok: false, fehler: 'Nur GET ist erlaubt (POST nur auf /gesehen)' });
   if (url.pathname === '/health') return antworten(res, 200, { ok: true });
   if (url.pathname === '/flipperflix.css') {
@@ -787,11 +870,18 @@ const server = http.createServer(async (req, res) => {
       res.end(inhalt);
     });
   }
-  if (url.pathname !== '/katalog' && url.pathname !== '/gesehen' && url.pathname !== '/stream') {
+  if (!['/vorbereiten','/diagnose'].includes(url.pathname) && url.pathname !== '/katalog' && url.pathname !== '/gesehen' && url.pathname !== '/stream') {
     return antworten(res, 404, { ok: false, fehler: 'Unbekannter Pfad' });
   }
-  if (!tokenStimmt(req.headers.authorization)) return antworten(res, 401, { ok: false, fehler: 'Token fehlt oder ist falsch' });
+  if (!tokenStimmt(req.headers.authorization,req.socket.remoteAddress)) return antworten(res, 401, { ok: false, fehler: 'Token fehlt oder ist falsch' });
 
+  if (url.pathname === '/diagnose') return antworten(res,200,{...Object.fromEntries(db.statistik),...puffer.stand()});
+  if (url.pathname === '/vorbereiten') {
+    const key = (url.searchParams.get('serie')||'').trim().toLowerCase()+'|'+Number(url.searchParams.get('staffel'));
+    const d = cache.get(key)?.inhalt;
+    if (!d) return antworten(res,404,{ok:false});
+    return antworten(res,200,{ok:true,liste:vorbereiten.status(d,req.method==='POST')});
+  }
   if (url.pathname === '/stream') {
     const videoUrl = (url.searchParams.get('url') || '').trim();
     if (!videoUrl || videoUrl.length > 2048) {
@@ -842,4 +932,5 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+server.on("listening",vorbereiten.arbeiten);
 server.listen(PORT, HOST, () => console.log(`serien-katalog lauscht auf http://${HOST}:${PORT}`));

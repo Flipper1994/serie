@@ -1073,6 +1073,7 @@
         onclick: () => gesehenSetzen([folge], true, { zeichnen: false }),
         onauxclick: (e) => { if (e.button === 1) gesehenSetzen([folge], true, { zeichnen: false }); },
       }, h.name);
+      btn.dataset.anbieter = h.name;
       container.append(btn);
     }
     return container;
@@ -1233,7 +1234,48 @@
     if (folgen.length === 0) {
       teile.push(el('p', { class: 'leise' }, 'Für diese Staffel sind keine Folgen gelistet.'));
     } else {
-      teile.push(fortschritt, folgenNode);
+      const start = el('button',{type:'button',class:'knopf',style:'width:auto'},'Alles vorbereiten');
+      const info = el('span',{class:'leise-klein',role:'status'},'');
+      const balken = el('progress',{hidden:true,style:'width:100%;accent-color:#34d399'});
+      const block = el('div',{style:'display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:16px 0'},
+        start,info,balken);
+      const query = new URLSearchParams({serie:d.anfrage.serie,staffel:d.staffel.nummer});
+      let timer;
+      async function laden(post=false) {
+        clearTimeout(timer);
+        if (!block.isConnected) return;
+        start.disabled=true;
+        try {
+          const r=await fetch('vorbereiten?'+query,{method:post?'POST':'GET',headers:{Authorization:'Bearer '+tokenLesen()}});
+          if (!r.ok) throw Error();
+          const {liste}=await r.json();
+          if (!block.isConnected) return;
+          const fertig=liste.filter(x=>x.phase==='bereit');
+          const aktiv=liste.find(x=>x.phase==='aktiv'||x.phase==='wartet');
+          const fehler=liste.filter(x=>x.phase==='fehler').length;
+          const anzahl=new Set(fertig.map(x=>x.folge)).size;
+          start.disabled=!!aktiv || fertig.length===liste.length;
+          start.textContent=aktiv?'Vorbereitung läuft…':fertig.length && fertig.length===liste.length?'Alles bereit':'Alles vorbereiten';
+          info.textContent=anzahl+'/'+folgen.length+' Folgen · '+fertig.length+'/'+liste.length+' Links bereit'
+            +(aktiv?' · Folge '+aktiv.folge+' · '+aktiv.name:'')+(fehler?' · '+fehler+' fehlgeschlagen':'');
+          balken.hidden=!aktiv;
+          balken.max=liste.length||1;
+          balken.value=fertig.length+fehler;
+          for (const a of folgenNode.querySelectorAll('[data-anbieter]')) {
+            const x=liste.find(y=>y.folge==a.closest('[data-folge]').dataset.folge && y.name===a.dataset.anbieter);
+            if (!x) continue;
+            a.title=x.phase;
+            a.textContent=({bereit:'✓ ',aktiv:'⏳ ',fehler:'! ',abgelaufen:'↻ '}[x.phase]||'')+x.name;
+          }
+          timer=setTimeout(()=>laden(),aktiv?3000:60000);
+        } catch {
+          start.disabled=false;
+          info.textContent='Vorbereitung gerade nicht erreichbar';
+        }
+      }
+      start.onclick=()=>laden(true);
+      queueMicrotask(()=>laden());
+      teile.push(block,fortschritt, folgenNode);
     }
 
     // Sprachen
